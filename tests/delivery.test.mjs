@@ -61,7 +61,8 @@ for (const model of ['gemini-4-carbon', 'gemini-4-carbon-low', 'gemini-4-carbon-
 
 test('other models and unknown Carbon suffixes do not opt into delivery', async () => {
     for (const model of ['gemini-4-argon', 'gemini-4-hydrogen', 'gemini-4-carbon-medium-keepalive',
-        'gemini-4-carbon-high-extra', 'gemini-4-carbon-high-keepalive', 'gemini-4-carbonx', 'gemini-4-neon-xhigh-keepalive']) {
+        'gemini-4-carbon-high-extra', 'gemini-4-carbon-high-keepalive', 'gemini-4-carbonx', 'gemini-4-neon-xhigh-keepalive',
+        '[fixture]gemini-4-carbon']) {
         const calls = [], original = { ...payload, model };
         const env = setup((_url, options) => { calls.push(options.body); return Promise.resolve(stream([finish])); });
         env.args.payload = original; env.args.options.body = JSON.stringify(original);
@@ -69,6 +70,27 @@ test('other models and unknown Carbon suffixes do not opt into delivery', async 
         assert.deepEqual(calls, [JSON.stringify(original)]);
     }
 });
+
+for (const suffix of ['', '/']) {
+    test(`.top${suffix} keeps start, resume and cancel on the same origin and delivery ID`, async () => {
+        const calls = [], origin = 'https://api.doggego.top';
+        const original = { ...payload, reverse_proxy: origin + suffix };
+        const env = setup((_url, opts) => {
+            calls.push(JSON.parse(opts.body).reverse_proxy);
+            if (action(opts) === 'start') return Promise.resolve(stream([heartbeat, partial]));
+            if (action(opts) === 'resume') return Promise.resolve(new Response(new ReadableStream({ start(c) { c.enqueue(heartbeat); } })));
+            return Promise.resolve(new Response('{}'));
+        }, { payload: original });
+        env.args.options.body = JSON.stringify(original);
+        const reader = (await deliveryFetch(env.args)).body.getReader();
+        assert.equal(calls[0], `${origin}/g4d1/${id}/start`);
+        assert.deepEqual((await reader.read()).value, heartbeat);
+        assert.deepEqual((await reader.read()).value, heartbeat);
+        await reader.cancel(); await flush();
+        assert.deepEqual(calls, ['start', 'resume', 'cancel'].map(action => `${origin}/g4d1/${id}/${action}`));
+        assert.equal(env.clock.callbacks, 0);
+    });
+}
 
 test('resume before first response uses same ID and never repeats start', async () => {
     const calls = [];

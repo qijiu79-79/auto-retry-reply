@@ -192,15 +192,30 @@ test('cancellation prevents another call and invalidates routing', async () => {
     assert.equal(h.calls.length, 1); assert.equal(h.controller.getRoutingContext(request), null);
 });
 
+test('both proxy origins, with or without a trailing slash, keep their own retry routes', () => {
+    const context = { runId: 'a'.repeat(32), attempt: 2 };
+    for (const domain of ['top', 'online']) {
+        const origin = `https://api.doggego.${domain}`;
+        for (const suffix of ['', '/']) {
+            const routed = routedOptions({ ...payload, reverse_proxy: origin + suffix }, {}, context);
+            assert.equal(JSON.parse(routed.body).reverse_proxy, `${origin}/g4r1/${context.runId}/2`);
+        }
+    }
+});
+
 test('nonmatching targets, invalid context and aborted or stale requests remain unmarked', async () => {
     const options = { body: JSON.stringify(payload) };
     const ctx = { runId: 'a'.repeat(32), attempt: 1 };
     for (const changed of [
         { model: 'gemini-4-carbon' }, { chat_completion_source: 'openai' },
-        ...['https://other.example', 'http://api.doggego.online', 'https://api.doggego.online/other',
-            'https://api.doggego.online/?q=1', 'https://api.doggego.online/#a',
-            'https://user@api.doggego.online', 'https://api.doggego.online:443',
-            'https://api.doggego.online//', 'https://api.doggego.online/../'].map(reverse_proxy => ({ reverse_proxy })),
+        { reverse_proxy: 'https://other.example' },
+        ...['top', 'online'].flatMap(domain => {
+            const host = `api.doggego.${domain}`;
+            return [`http://${host}`, `https://${host}/other`, `https://${host}/?q=1`, `https://${host}/#a`,
+                `https://user@${host}`, `https://${host}:443`, `https://${host}//`, `https://${host}/../`,
+                `https://${host}.evil.example`, `https://sub.${host}`, `https://${host}\n`,
+                [`https://${host}`]].map(reverse_proxy => ({ reverse_proxy }));
+        }),
     ]) assert.equal(routedOptions({ ...payload, ...changed }, options, ctx), options);
     for (const context of [null, { ...ctx, attempt: 21 }, { ...ctx, attempt: -1 }, { ...ctx, runId: 'bad' }])
         assert.equal(routedOptions(payload, options, context), options);

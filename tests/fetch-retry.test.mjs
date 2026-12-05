@@ -72,6 +72,16 @@ test('HTTP 429 respects Retry-After and shares the SSE budget', async () => {
     assert.deepEqual(h.delays, [7000, 2000]);
 });
 
+test('.top Argon honors the bridge-recorded 403 inside an HTTP 200 response', async () => {
+    const failure = { error: { code: 403, message: 'synthetic upstream failure' }, g4keep: { version: 1, outcome: 'failed' } };
+    const h = harness([() => json(failure), success]);
+    const response = await h.send({ model: 'gemini-4-argon', chat_completion_source: 'makersuite',
+        reverse_proxy: 'https://api.doggego.top' });
+    assert.deepEqual(await response.json(), failure);
+    assert.equal(h.calls.length, 1);
+    assert.deepEqual(h.delays, []);
+});
+
 for (const [status, data] of [[401, { error: 'invalid_api_key' }], [402, { error: 'insufficient balance' }],
     [500, { error: 'insufficient_quota' }], [400, { error: 'content_policy_violation' }]]) {
     test(`permanent failure does not retry (${status}, ${data.error})`, async () => {

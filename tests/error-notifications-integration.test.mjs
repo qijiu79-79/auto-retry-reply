@@ -17,7 +17,7 @@ const sse = (...frames) => new Response(frames.map(frame => `data: ${JSON.string
 const success = () => json({choices:[{message:{content:'synthetic success'}}]});
 const completed = {candidates:[{content:{parts:[{text:'synthetic success'}]},finishReason:'STOP'}]};
 const recorded = {error:{code:502,message:'Upstream generation failed; no automatic retry'},g4keep:{version:1,outcome:'failed'}};
-const bridgePayload = {stream:true,chat_completion_source:'makersuite',reverse_proxy:'https://api.doggego.online',
+const bridgePayload = {stream:true,chat_completion_source:'makersuite',reverse_proxy:'https://api.doggego.top',
     tools:[{type:'function',function:{name:'dispatch_stream_payload_0123456789abcdef',
         parameters:{properties:{display_stream:{type:'string'}}}}}]};
 
@@ -74,7 +74,7 @@ test('plain HTTP error reaches UI, but its text cannot change the original retry
 });
 
 for (const model of ['gemini-4-carbon','gemini-4-carbon-low','gemini-4-carbon-high','gemini-4-neon']) {
-    test(`${model} recorded SSE failure shows real 502, not the outer HTTP 200`, async () => {
+    test(`${model} on .top shows the recorded 502, not the outer HTTP 200`, async () => {
         const h = harness([()=>sse(recorded),()=>sse(completed)]);
         assert.match(await (await h.send({...bridgePayload,model})).text(),/synthetic success/);
         assert.equal(h.calls.length,2);assert.deepEqual(h.delays,[2000]);

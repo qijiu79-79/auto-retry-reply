@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Browser-only adapter. No SillyTavern source files or event definitions change.
-import { routedOptions } from './routing.js';
+import { routedOptions, trustedProxyOrigin } from './routing.js';
 import { deliveryFetch, isRecordedApiFailure, DeliveryHttpError, supportsDelivery } from './delivery.js';
 import { summarizeApiFailure } from './error-display.js';
 const ENDPOINT = '/api/backends/chat-completions/generate';
@@ -43,7 +43,7 @@ export function createRetryFetch({ fetch: originalFetch, controller, baseUrl, no
         let attemptStartedAt;
         const bridgeTarget = payload.chat_completion_source === 'makersuite'
             && (supportsDelivery(payload.model) || payload.model === 'gemini-4-argon')
-            && /^https:\/\/api\.doggego\.online\/?$/.test(payload.reverse_proxy);
+            && Boolean(trustedProxyOrigin(payload.reverse_proxy));
         if (!controller.onRequestStarted(request)) return originalFetch(input, options);
 
         async function shouldRetry(error, response, displayError = error) {

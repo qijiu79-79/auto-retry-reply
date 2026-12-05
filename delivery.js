@@ -1,7 +1,7 @@
 // Recover the same result first; failures return to the original retry policy.
 import { isRetryableApiError } from './api-error.js';
+import { trustedProxyOrigin } from './routing.js';
 const ENDPOINT = '/api/backends/chat-completions/generate';
-const BASE = 'https://api.doggego.online';
 const MODELS = new Set(['gemini-4-carbon', 'gemini-4-carbon-low', 'gemini-4-carbon-high', 'gemini-4-neon', 'gemini-4-neon-high', 'gemini-4-neon-xhigh', 'gemini-4-argon-high', 'gemini-4-carbon-medium']);
 export const supportsDelivery = model => MODELS.has(model);
 const LIMIT = 8 * 1024 * 1024;
@@ -14,12 +14,13 @@ function eligible(input, options, payload, baseUrl, context) {
             && url.origin === new URL(baseUrl).origin && url.pathname === ENDPOINT
             && String(options?.method).toUpperCase() === 'POST' && typeof options?.body === 'string'
             && payload?.stream === true && payload.chat_completion_source === 'makersuite'
-            && supportsDelivery(payload.model) && /^https:\/\/api\.doggego\.online\/?$/.test(payload.reverse_proxy)
+            && supportsDelivery(payload.model)
             && /^[0-9a-f]{32}$/.test(context?.runId ?? '')
             && Array.isArray(payload.tools) && payload.tools.some(tool =>
                 /^(?:dispatch_stream_payload_|render_document_chunk_|stream_response_segment_|deliver_formatted_view_)[a-z0-9]{8,32}$/.test(tool?.function?.name ?? '')
-                && tool?.function?.parameters?.properties?.display_stream?.type === 'string');
-    } catch { return false; }
+                && tool?.function?.parameters?.properties?.display_stream?.type === 'string')
+            ? trustedProxyOrigin(payload.reverse_proxy) : null;
+    } catch { return null; }
 }
 
 function randomId() {
@@ -60,12 +61,13 @@ function eventData(frame) {
 export async function deliveryFetch({ fetch, input, options, payload, baseUrl, context, valid,
     doc = globalThis.document, now = () => Date.now(), interval = setInterval, clear = clearInterval,
     tickMs = 1000, timeoutMs = 40000, graceMs = 30000, makeId = randomId }) {
-    if (!eligible(input, options, payload, baseUrl, context)) return fetch(input, options);
+    const proxyBase = eligible(input, options, payload, baseUrl, context);
+    if (!proxyBase) return fetch(input, options);
     const id = makeId();
     if (!/^[0-9a-f]{32}$/.test(id ?? '')) return fetch(input, options);
     const signal = options.signal;
     const requestOptions = (action, privateSignal) => ({ ...options, signal: privateSignal,
-        body: JSON.stringify({ ...payload, reverse_proxy: `${BASE}/g4d1/${id}/${action}` }) });
+        body: JSON.stringify({ ...payload, reverse_proxy: `${proxyBase}/g4d1/${id}/${action}` }) });
     let issued = false, cancelSent = false, stopped = false, current, reader;
     let timer, last = now(), idle = 0, grace = 0, visible = doc?.visibilityState !== 'hidden';
     let watchdogReject, wakeForeground;

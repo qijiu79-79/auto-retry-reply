@@ -111,9 +111,10 @@ test('4c manual stop or chat change cancels a scheduled API retry', async () => 
 });
 
 for (const model of ['gemini-4-carbon-low', 'gemini-4-carbon-high']) {
-    test(`${model} honors recorded 401/403 and retries recorded 502/504`, async () => {
+    test(`${model} on .top honors recorded 401/403 and retries recorded 502/504`, async () => {
         for (const code of [401, 403, 502, 504]) {
-            const h = harness(model, (_proxy, count) => count === 1 ? sse(failed(code)) : sse(complete));
+            const h = harness(model, (_proxy, count) => count === 1 ? sse(failed(code)) : sse(complete), {},
+                { reverse_proxy: 'https://api.doggego.top/' });
             const result = (await h.send()).text();
             if (code === 401 || code === 403) {
                 await assert.rejects(result);
@@ -122,6 +123,7 @@ for (const model of ['gemini-4-carbon-low', 'gemini-4-carbon-high']) {
                 assert.match(await result, /NEW-RESULT/);
                 assert.equal(h.calls.length, 2); assert.deepEqual(h.delays, [1500]);
             }
+            assert(h.calls.every(url => url.startsWith('https://api.doggego.top/g4d1/')));
         }
     });
 }
@@ -221,6 +223,7 @@ test('unrelated model, proxy and source preserve their original HTTP status clas
     for (const [model, payloadChanges] of [
         ['other-model', {}],
         ['gemini-4-carbon', { reverse_proxy: 'https://other.example' }],
+        ['gemini-4-carbon', { reverse_proxy: 'https://api.doggego.top.evil.example' }],
         ['gemini-4-argon', { chat_completion_source: 'other-provider' }],
     ]) {
         // An unrelated provider may happen to use the same marker field. Its
