@@ -149,6 +149,51 @@ test('partial output is preserved without replaying or merging a new response', 
     assert.deepEqual(h.delays, []);
 });
 
+test('role-only prelude and empty keepalive frames do not block SSE API retry', async () => {
+    const prelude = {
+        id: 'chatcmpl-longstream-1', object: 'chat.completion.chunk', created: 1, model: 'gemini-4-carbon',
+        choices: [{ index: 0, delta: { role: 'assistant' }, finish_reason: null }],
+        longstream_ignored_params: ['frequency_penalty', 'presence_penalty'],
+    };
+    const keepalive = { id: 'chatcmpl-longstream-1', object: 'chat.completion.chunk', created: 1, model: 'gemini-4-carbon', choices: [] };
+    const geminiKeepalive = { candidates: [] };
+    const h = harness([
+        () => sse(prelude, keepalive, keepalive, { error: { code: 'upstream_unfinished', message: 'Upstream ended before completion; no retry', type: 'server_error' } }),
+        () => sse(geminiKeepalive, { choices: [{ index: 0, delta: { role: 'assistant', content: '', reasoning_content: '' }, finish_reason: null }] }, { error: 'openai_error' }),
+        () => sse(prelude, keepalive, delta('重试成功正文'), '[DONE]'),
+    ]);
+    const body = await (await h.send({ stream: true })).text();
+    assert.match(body, /重试成功正文/);
+    assert.doesNotMatch(body, /upstream_unfinished|openai_error|longstream_ignored_params/);
+    assert.match(body, /: keepalive\n\n/);
+    assert.equal(h.calls.length, 3);
+    assert.deepEqual(h.delays, [2000, 2000]);
+});
+
+test('reasoning, tool calls, finish_reason, usage, and unknown delta fields still count as delivered', async () => {
+    const substantiveCases = [
+        { choices: [{ index: 0, delta: { reasoning_content: '思考片段' }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'f', arguments: '{}' } }] }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+        { choices: [], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } },
+        { choices: [{ index: 0, delta: { custom_future_payload: 'x' }, finish_reason: null }] },
+        { candidates: [{ index: 0, content: { parts: [{ text: 'hi' }] } }] },
+    ];
+    for (const frame of substantiveCases) {
+        const h = harness([() => sse(frame, { error: { code: 'upstream_transport_error', message: 'mid-stream fail', type: 'server_error' } }), () => sse(delta('不该重试'))]);
+        await assert.rejects((await h.send({ stream: true })).text());
+        assert.equal(h.calls.length, 1);
+        assert.match(h.notices.at(-1).reason, /已保留片段/);
+    }
+});
+
+test('prelude-only stream ending cleanly with [DONE] passes through [DONE] for empty-reply handling', async () => {
+    const h = harness([() => sse({ choices: [{ index: 0, delta: { role: 'assistant' }, finish_reason: null }] }, { choices: [] }, '[DONE]')]);
+    const body = await (await h.send({ stream: true })).text();
+    assert.equal(body, ': keepalive\n\n: keepalive\n\ndata: [DONE]\n\n');
+    assert.equal(h.calls.length, 1);
+});
+
 test('early stream transport failure and malformed SSE can retry', async () => {
     const h = harness([() => new Response(new ReadableStream({ start(stream) { stream.error(new TypeError('network')); } })),
         () => sse('{broken'), () => sse(delta('ok'), '[DONE]')]);

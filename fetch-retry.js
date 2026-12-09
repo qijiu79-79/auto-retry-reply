@@ -10,6 +10,58 @@ function errorPayload(data) {
     return Boolean(data && (data.error || data.detail || data.quota_error || typeof data.message === 'string'));
 }
 
+function isPlainObject(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+const EMPTY_STRING_DELTA_KEYS = new Set(['content', 'reasoning_content', 'reasoning', 'refusal']);
+const EMPTY_ARRAY_DELTA_KEYS = new Set(['tool_calls', 'reasoning_details', 'images']);
+const PRELUDE_CHOICE_KEYS = new Set(['index', 'delta', 'finish_reason', 'logprobs', 'text', 'message', 'content_filter_results']);
+
+function isEmptyChoicePrelude(choice) {
+    if (!isPlainObject(choice)) return false;
+    for (const [key, value] of Object.entries(choice)) {
+        if (value != null && !PRELUDE_CHOICE_KEYS.has(key)) return false;
+    }
+    if (choice.finish_reason != null || choice.logprobs != null || choice.message != null) return false;
+    if (choice.text != null && choice.text !== '') return false;
+    if (choice.delta == null) return true;
+    if (!isPlainObject(choice.delta)) return false;
+    for (const [key, value] of Object.entries(choice.delta)) {
+        if (value == null) continue;
+        if (key === 'role') {
+            if (typeof value !== 'string') return false;
+            continue;
+        }
+        if (EMPTY_STRING_DELTA_KEYS.has(key)) {
+            if (value !== '') return false;
+            continue;
+        }
+        if (EMPTY_ARRAY_DELTA_KEYS.has(key)) {
+            if (!Array.isArray(value) || value.length > 0) return false;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+// Keepalive and role-only prelude frames carry no generated text, reasoning,
+// tools, signatures or terminal state. Holding them as SSE comments before real
+// output arrives keeps the stream alive without marking it delivered or creating
+// a phantom empty message if the upstream aborts before generating anything.
+function isNonSubstantiveFrame(data) {
+    if (!isPlainObject(data)) return false;
+    if (Array.isArray(data.choices)) {
+        if (data.usage != null || data.logprobs != null) return false;
+        return data.choices.length === 0 || data.choices.every(isEmptyChoicePrelude);
+    }
+    if (Array.isArray(data.candidates)) {
+        return data.candidates.length === 0 && data.usageMetadata == null;
+    }
+    return false;
+}
+
 function parseFailure(text, status) {
     try { const error = JSON.parse(text); return {error, displayError:error}; }
     // Preserve the original classifier input. Plain response text is only for
@@ -133,6 +185,10 @@ export function createRetryFetch({ fetch: originalFetch, controller, baseUrl, no
                             if (data) {
                                 const parsed = JSON.parse(data);
                                 if (errorPayload(parsed)) throw parsed;
+                                if (!delivered && isNonSubstantiveFrame(parsed)) {
+                                    yield encoder.encode(': keepalive\n\n');
+                                    continue;
+                                }
                                 // Never replay into private core accumulation
                                 // state after it has received any valid event.
                                 delivered = true;
