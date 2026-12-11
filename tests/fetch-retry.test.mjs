@@ -149,35 +149,41 @@ test('partial output is preserved without replaying or merging a new response', 
     assert.deepEqual(h.delays, []);
 });
 
-test('role-only prelude and empty keepalive frames do not block SSE API retry', async () => {
+test('role-only prelude, empty keepalive, and pre-delivery usage-only frames do not block SSE API retry', async () => {
     const prelude = {
         id: 'chatcmpl-longstream-1', object: 'chat.completion.chunk', created: 1, model: 'gemini-4-carbon',
         choices: [{ index: 0, delta: { role: 'assistant' }, finish_reason: null }],
         longstream_ignored_params: ['frequency_penalty', 'presence_penalty'],
     };
     const keepalive = { id: 'chatcmpl-longstream-1', object: 'chat.completion.chunk', created: 1, model: 'gemini-4-carbon', choices: [] };
-    const geminiKeepalive = { candidates: [] };
+    const usageOnly = {
+        id: 'chatcmpl-longstream-1', object: 'chat.completion.chunk', created: 1, model: 'gemini-4-carbon',
+        choices: [], usage: { prompt_tokens: 21917, completion_tokens: 4512, total_tokens: 26429 },
+    };
+    const geminiUsageOnly = { candidates: [], usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 20, totalTokenCount: 120 } };
     const h = harness([
-        () => sse(prelude, keepalive, keepalive, { error: { code: 'upstream_unfinished', message: 'Upstream ended before completion; no retry', type: 'server_error' } }),
-        () => sse(geminiKeepalive, { choices: [{ index: 0, delta: { role: 'assistant', content: '', reasoning_content: '' }, finish_reason: null }] }, { error: 'openai_error' }),
-        () => sse(prelude, keepalive, delta('重试成功正文'), '[DONE]'),
+        () => sse(prelude, keepalive, usageOnly, { error: { code: 'empty_tool_call', message: 'Upstream completed without usable tool calls', type: 'server_error' } }),
+        () => sse(geminiUsageOnly, { choices: [{ index: 0, delta: { role: 'assistant', content: '', reasoning_content: '' }, finish_reason: null }] }, { error: 'openai_error' }),
+        () => sse(prelude, keepalive, delta('重试成功正文'), usageOnly, '[DONE]'),
     ]);
     const body = await (await h.send({ stream: true })).text();
     assert.match(body, /重试成功正文/);
-    assert.doesNotMatch(body, /upstream_unfinished|openai_error|longstream_ignored_params/);
+    assert.match(body, /"completion_tokens":4512/);
+    assert.doesNotMatch(body, /empty_tool_call|openai_error|longstream_ignored_params/);
     assert.match(body, /: keepalive\n\n/);
     assert.equal(h.calls.length, 3);
     assert.deepEqual(h.delays, [2000, 2000]);
 });
 
-test('reasoning, tool calls, finish_reason, usage, and unknown delta fields still count as delivered', async () => {
+test('reasoning, tool calls, finish_reason, logprobs, promptFeedback, and unknown delta fields still count as delivered', async () => {
     const substantiveCases = [
         { choices: [{ index: 0, delta: { reasoning_content: '思考片段' }, finish_reason: null }] },
         { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'f', arguments: '{}' } }] }, finish_reason: null }] },
         { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
-        { choices: [], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } },
+        { choices: [], logprobs: { content: [] } },
         { choices: [{ index: 0, delta: { custom_future_payload: 'x' }, finish_reason: null }] },
         { candidates: [{ index: 0, content: { parts: [{ text: 'hi' }] } }] },
+        { candidates: [], promptFeedback: { blockReason: 'SAFETY' } },
     ];
     for (const frame of substantiveCases) {
         const h = harness([() => sse(frame, { error: { code: 'upstream_transport_error', message: 'mid-stream fail', type: 'server_error' } }), () => sse(delta('不该重试'))]);
@@ -187,10 +193,15 @@ test('reasoning, tool calls, finish_reason, usage, and unknown delta fields stil
     }
 });
 
-test('prelude-only stream ending cleanly with [DONE] passes through [DONE] for empty-reply handling', async () => {
-    const h = harness([() => sse({ choices: [{ index: 0, delta: { role: 'assistant' }, finish_reason: null }] }, { choices: [] }, '[DONE]')]);
+test('prelude-only and usage-only stream ending cleanly with [DONE] passes through [DONE] for empty-reply handling', async () => {
+    const h = harness([() => sse(
+        { choices: [{ index: 0, delta: { role: 'assistant' }, finish_reason: null }] },
+        { choices: [] },
+        { choices: [], usage: { prompt_tokens: 10, completion_tokens: 0, total_tokens: 10 } },
+        '[DONE]',
+    )]);
     const body = await (await h.send({ stream: true })).text();
-    assert.equal(body, ': keepalive\n\n: keepalive\n\ndata: [DONE]\n\n');
+    assert.equal(body, ': keepalive\n\n: keepalive\n\n: keepalive\n\ndata: [DONE]\n\n');
     assert.equal(h.calls.length, 1);
 });
 

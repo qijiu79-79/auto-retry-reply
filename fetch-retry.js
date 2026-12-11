@@ -46,18 +46,19 @@ function isEmptyChoicePrelude(choice) {
     return true;
 }
 
-// Keepalive and role-only prelude frames carry no generated text, reasoning,
-// tools, signatures or terminal state. Holding them as SSE comments before real
-// output arrives keeps the stream alive without marking it delivered or creating
-// a phantom empty message if the upstream aborts before generating anything.
+// Keepalive, role-only prelude, and pre-delivery usage-only frames carry no
+// generated text, reasoning, tools, signatures or terminal state. Holding them
+// as SSE comments before real output arrives keeps the stream alive without
+// marking it delivered or creating a phantom empty message if the upstream
+// emits usage right before a terminal error frame or aborts before generating.
 function isNonSubstantiveFrame(data) {
     if (!isPlainObject(data)) return false;
     if (Array.isArray(data.choices)) {
-        if (data.usage != null || data.logprobs != null) return false;
+        if (data.logprobs != null) return false;
         return data.choices.length === 0 || data.choices.every(isEmptyChoicePrelude);
     }
     if (Array.isArray(data.candidates)) {
-        return data.candidates.length === 0 && data.usageMetadata == null;
+        return data.candidates.length === 0 && data.promptFeedback == null;
     }
     return false;
 }
